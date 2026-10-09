@@ -1,0 +1,44 @@
+# Level 00 — Stack Buffer Overflow
+
+## 1. Vulnerability Assessment
+Binary analysis of `case` reveals a critical stack-based buffer overflow vulnerability inside `auth_loop()` due to the implementation of the unsafe `gets()` function. 
+
+### Mitigation Check (`checksec`)
+* **NX Status:** Disabled (`Stack: Executable`). Injected payloads can execute directly from the stack frame.
+* **Stack Canary:** None. Return pointers can be overwritten without triggering structural corruption traps.
+* **PIE Status:** Disabled. Memory addresses remain static across executions.
+
+---
+
+## 2. Control Flow Hijack & Offset Triage
+A cyclic pattern was injected into the binary using `pwndbg` to determine the precise payload length required to reach the Saved Return Pointer (RIP). The binary faulted on the function's `ret` instruction (`0x401630`):
+
+```text
+Program received signal SIGSEGV, Segmentation fault.
+0x0000000000401630 in auth_loop ()
+
+REGISTERS:
+ RSP  0x7fffffffe038 ◂— 'waaaxaaayaaazaab...'
+```
+
+Querying the registry contents at the crash point yields the exact offset to the instruction pointer:
+```text
+pwndbg> cyclic -l waaa
+Finding cyclic pattern of 4 bytes: b'waaa' (hex: 0x77616161)
+Found at offset 88
+```
+**Result:** Exactly **88 bytes** of data must precede the target instruction pointer address.
+
+---
+
+## 3. Exploitation Strategy & Flag Retrieval
+The attack payload structures **48 bytes** of privilege-preserving shellcode, followed by **40 bytes** of raw padding (`'b' * 40`), and terminates with an 8-byte reference pointing directly back to the stack base buffer (`0x7fffffffeca0`).
+
+1. **Execution:** Launching the exploitation script weaponizes the stack frame layout.
+2. **Privilege Preservation:** The custom shellcode explicitly issues the execution string containing the `-p` parameter. This bypasses native Linux shell safety mechanisms, preventing privilege dropping and retaining effective access permissions (`euid=1017`).
+3. **Exfiltration:** Read the flag parameter file:
+   ```bash
+   cat /home/flag00/.pass
+   ```
+
+**Flag:** `czugaihitjx0lys47blkh0qwtzz1c9g6`

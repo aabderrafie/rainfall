@@ -1,0 +1,44 @@
+# Level 02 — Off-by-One Stack Pivot
+
+## 1. Vulnerability Assessment
+Static analysis of `dixie.c` reveals an off-by-one vulnerability inside the `store_record()` function loop. 
+
+### Code Defect
+```c
+in_len = 0;
+while (in_len <= BUF_SIZE) { // <--- CRITICAL FLAW (<= instead of <)
+    in_ch = read(0, &buf[in_len], 1);
+```
+* **The Flaw:** The loop uses a less-than-or-equal-to (`<=`) condition against `BUF_SIZE` (64). This permits the program to read up to **65 bytes** into a **64-byte** stack buffer (`buf`).
+* **The Impact:** The 65th byte explicitly overwrites the least significant byte (LSB) of the saved Frame Pointer (**RBP**) register on the stack.
+
+### Mitigation Profiling (`checksec`)
+* **NX Status:** Disabled (`Stack: Executable`). Payload instructions can execute directly from memory segments.
+* **Stack Canary:** None. No stack security cookies guard the function return frames.
+* **PIE Status:** Disabled. Memory mapping addresses remain fully static.
+
+---
+
+## 2. Exploitation Methodology (Environment Pivot)
+Because the local buffer size is restricted to 64 bytes and modern shells drop SetUID privileges automatically upon spawning `/bin/sh`, a standard interactive shellcode fails. Instead, a targeted file-reading shellcode is exported into a terminal environment variable, and the off-by-one vulnerability is leveraged to pivot execution into it.
+
+### Target Environment Variable Execution
+The file-reading shellcode is injected directly into the terminal environment configuration:
+```bash
+export SHELLCODE=$'\x90\x90\x90\x90\x90\x90\x90\x90\x90\x90\x90\x68\x72\x72\x01\x01\x81\x34\x24\x01\x01\x01\x01\x48\xb8\x61\x67\x30\x32\x2f\x2e\x70\x61\x50\x48\xb8\x2f\x68\x6f\x6d\x65\x2f\x66\x6c\x50\x6a\x02\x58\x48\x89\xe7\x31\xf6\x0f\x05\x41\xba\xff\xff\xff\x7f\x48\x89\xc6\x6a\x28\x58\x6a\x01\x5f\x99\x0f\x05'
+```
+* **NOP Sled:** Starts with a series of `\x90` bytes to serve as a reliable landing pad.
+* **Functionality:** Hardcoded to issue native `open()`, `read()`, and `write()` system calls targeting `/home/flag02/.pass` to dump the file contents directly to standard output (`stdout`).
+
+### Stack Manipulation Mechanics
+1. **Payload Construction:** The 64-byte local buffer is packed with filler data and an absolute memory pointer pointing directly to where `$SHELLCODE` resides in the environment block (e.g., `0x7fffffffe4f7`).
+2. **The Overwrite:** The 65th byte is populated with an alignment character (such as `\xa0`), corrupting the LSB of `RBP`.
+3. **The Pivot:** When `main()` executes its `leave` instruction, the stack pointer (`RSP`) is misaligned into our custom buffer tracking space. The subsequent `ret` sequence reads our environment address, jumping directly into the target payload.
+
+---
+
+## 3. Flag Retrieval
+1. **Execution:** Deploying the exploit forces the binary to output the flag file bytes directly before terminating with a segmentation fault.
+2. **Exfiltration:** The password token is cleanly written to standard output.
+
+**Flag Captured:** `qeplvibynup98phqb312dkvhtpdkklac`
