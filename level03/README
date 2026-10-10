@@ -1,0 +1,27 @@
+# Level 03 — Return-to-Libc (ret2libc) & ROP
+
+## 1. Vulnerability & Binary Analysis
+The vulnerability exists in the `queue_job()` function within the `armitage` binary. The program uses the unsafe `gets(msg)` function to read user input into a 128-byte stack buffer. Because `gets()` lacks bounds checking, it allows an arbitrary amount of data to be written past the buffer, successfully overwriting the saved Return Instruction Pointer (RIP) on the stack.
+
+Analyzing the binary with `checksec` and `vmmap` reveals the following mitigations:
+* **NX Enabled:** The stack is non-executable, preventing the execution of standard shellcode injected directly into the buffer.
+* **No PIE:** The binary's memory segments are loaded at static addresses.
+* **ASLR Disabled:** Memory mapping confirms that ASLR is disabled on the host machine. This means the `libc` library reliably loads at the exact same base address (`0x7ffff7c00000`) on every execution.
+
+## 2. Exploitation Strategy (ROP Chain & ret2libc)
+Because the stack is non-executable (NX), we bypass this protection using a **Return-Oriented Programming (ROP)** and **ret2libc** attack. Since ASLR is disabled, we can reliably use the static `libc` base address and add offsets to locate specific executable instructions (known as "gadgets"). 
+
+By chaining these gadgets together, we control the CPU registers (`rdi`, `rsi`, `rdx`, `rax`) to construct and execute a precise sequence of native system calls without needing to inject our own shellcode.
+
+The attack follows this sequence:
+1. **`read(0, 0x404080, 18)`:** Waits for standard input (`stdin`) and reads the target file path (`/home/flag03/.pass`) into a known writable memory address in the `.bss` segment (`0x404080`).
+2. **`open(0x404080, O_RDONLY)`:** Opens the file path we just wrote to memory and returns a file descriptor (typically `3`).
+3. **`read(3, 0x404100, 32)`:** Reads the contents of the newly opened file descriptor into a second writable memory address (`0x404100`).
+4. **`write(1, 0x404100, 32)`:** Writes the retrieved flag from memory directly back to standard output (`stdout`).
+
+*(Note: The actual payload construction and register manipulation are handled externally via the `exploite.py` script).*
+
+## 3. Flag Retrieval
+Executing the payload successfully hijacks the binary's control flow, routes it through our chained `libc` gadgets, and dumps the target password file to the terminal.
+
+**Flag Captured:** `8c33zqo7hytqnsx9h3nb4juf3rdjbd80`

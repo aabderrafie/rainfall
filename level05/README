@@ -1,0 +1,26 @@
+# Level 05 — Wintermute (ret2libc & ROP)
+
+## 1. Vulnerability & Binary Analysis
+The vulnerability is located in the `run_query()` function within the `wintermute` binary. The program uses the unsafe `gets(query)` function to read input into a 96-byte stack buffer (`query`). Because `gets()` does not perform any length validation, it allows for an arbitrary-length buffer overflow, enabling an attacker to overwrite the saved Return Instruction Pointer (RIP) on the stack after 120 bytes of padding.
+
+Analyzing the binary with `checksec` and `vmmap` confirms the environmental mitigations:
+* **NX Enabled:** The stack is non-executable, meaning we cannot place and run standard shellcode directly in the `query` buffer.
+* **No PIE:** The memory segments of the binary are loaded at static addresses.
+* **ASLR Disabled:** Memory mapping confirms ASLR is disabled on the host, meaning the `libc` library consistently loads at the exact same base address (`0x7ffff7c00000`) across executions.
+
+## 2. Exploitation Strategy (ROP Chain)
+Because the stack is non-executable (NX), we use a **Return-Oriented Programming (ROP)** / **ret2libc** approach. Since ASLR is disabled, we can reliably use the static `libc` base address and append specific offsets to utilize existing executable instructions ("gadgets").
+
+By chaining these gadgets together, we manipulate the CPU registers (`rdi`, `rsi`, `rdx`, `rax`) to construct and execute a series of native system calls to retrieve the flag:
+
+1. **`read(0, 0x404100, 18)`:** Reads the target file path (`/home/flag05/.pass`) from standard input (`stdin`) into a known writable memory address in the `.bss` segment (`0x404100`).
+2. **`open(0x404100, O_RDONLY)`:** Opens the file path that was just written to memory, returning a file descriptor (typically `3`).
+3. **`read(3, 0x404120, 32)`:** Reads the contents of the newly opened file descriptor into another writable memory address (`0x404120`).
+4. **`write(1, 0x404120, 32)`:** Prints the retrieved flag from memory directly to standard output (`stdout`).
+
+*(Note: The actual ROP payload generation and exact register manipulation are handled externally in the accompanying `exp.py` script).*
+
+## 3. Flag Retrieval
+Running the exploit successfully overwrites the instruction pointer, pivots execution through the crafted `libc` gadget chain, and outputs the target password file.
+
+**Flag Captured:** `67aaawdq0zcaaf3x57yh6irhvyjv3vs5`

@@ -1,0 +1,28 @@
+# Level 10 — Tessier (Format String Canary Leak & ROP)
+
+## 1. Vulnerability & Binary Analysis
+The `tessier` binary shares the exact same vulnerability profile and mitigations as the binaries from Levels 06 and 09 (`3jane` and `neuromancer`). It contains both a **Format String** bug and a **Stack Buffer Overflow** vulnerability.
+
+The mitigations remain identical:
+* **Canary found:** A randomized stack canary protects the saved Return Instruction Pointer (RIP).
+* **NX Enabled:** The stack is non-executable.
+* **No PIE & ASLR Disabled:** The binary and `libc` load at static addresses (with `libc` at `0x7ffff7c00000`).
+
+The single difference in this level is the **buffer offset**. The padding required to reach the stack canary has been reduced from 136 bytes down to **72 bytes**.
+
+## 2. Exploitation Strategy (Canary Leak + ROP)
+Because the mechanics are otherwise identical to the previous levels, we utilize the same two-stage exploit strategy, only adjusting the initial buffer padding.
+
+1. **Leak the Canary:** Using the format string vulnerability, we pass `%15$p` to read the 15th position on the stack, leaking the 64-bit randomized canary for the current execution.
+2. **Execute the ROP Chain:** We construct an overflow payload padded with exactly **72 bytes**, inject the leaked canary to bypass the stack-smashing protector, add the base pointer padding, and then overwrite the saved instruction pointer with our Return-Oriented Programming (ROP) chain.
+
+To bypass the non-executable stack (NX), the ROP chain routes execution through `libc` gadgets to execute the following sequence of native system calls:
+1. **`read(0, 0x4041b0, 18)`:** Reads the target file path (`/home/flag10/.pass`) from standard input into a known writable memory address in the `.bss` segment (`0x4041b0`).
+2. **`open(0x4041b0, O_RDONLY)`:** Opens the file path we just wrote to memory and returns a file descriptor.
+3. **`read(3, 0x404200, 32)`:** Reads the contents of the newly opened file descriptor into a second writable memory buffer (`0x404200`).
+4. **`write(1, 0x404200, 32)`:** Writes the retrieved flag from our memory buffer directly to standard output (`stdout`).
+
+## 3. Flag Retrieval
+Executing the adjusted payload successfully leaks the canary, bypasses the stack protection using the new 72-byte offset, and routes execution through the chained `libc` gadgets to dump the target password file.
+
+**Flag Captured:** `6lhi9nnjkxeye0p1jh1qniao8e89f4mq`

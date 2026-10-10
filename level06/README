@@ -1,0 +1,29 @@
+# Level 06 — 3jane (Format String Canary Leak & ROP)
+
+## 1. Vulnerability & Binary Analysis
+The binary `3jane` contains two critical vulnerabilities: a **Format String** bug and a **Stack Buffer Overflow**. The program improperly passes user input directly into a print function, allowing arbitrary data to be read from the stack.
+
+Analyzing the binary reveals a new mitigation:
+* **Canary found:** A randomized stack canary protects the saved Return Instruction Pointer (RIP).
+* **NX Enabled:** The stack is non-executable, preventing shellcode execution.
+* **No PIE & ASLR Disabled:** The binary and `libc` load at static addresses (the `libc` base is reliably `0x7ffff7c00000`).
+
+## 2. Exploitation Strategy (Canary Leak + ROP)
+Because the stack canary is enabled, a standard buffer overflow will immediately crash the program. We bypass this using a two-stage exploit:
+
+1. **Leak the Canary:** Using the format string vulnerability, we send `%15$p` to read the exact stack offset (the 15th position) where the randomized 64-bit canary is stored for that specific run.
+2. **Execute the ROP Chain:** We construct an overflow payload padded with exactly 136 bytes, inject the leaked canary to pass the security check, and then overwrite the RIP with our ROP chain.
+
+To bypass the non-executable stack (NX), the ROP chain routes execution through `libc` gadgets to perform the following exact sequence of system calls, utilizing specific writable memory addresses:
+
+1. **`read(0, 0x4041b0, 18)`:** Reads the target file path (`/home/flag06/.pass`) from standard input (`stdin`) into a known writable memory address in the `.bss` segment at `0x4041b0`.
+2. **`open(0x4041b0, O_RDONLY)`:** Opens the file path we just wrote to memory at `0x4041b0` and returns a file descriptor (typically `3`).
+3. **`read(3, 0x404200, 32)`:** Reads the contents of the newly opened file descriptor into a second writable memory address at `0x404200`.
+4. **`write(1, 0x404200, 32)`:** Writes the retrieved flag from our memory buffer at `0x404200` directly back to standard output (`stdout`).
+
+*(Note: The actual ROP payload generation and register manipulation are handled externally in the accompanying exploit script).*
+
+## 3. Flag Retrieval
+Executing the payload successfully leaks the canary, bypasses the stack protection, routes execution through our chained `libc` gadgets, and dumps the target password file to the terminal.
+
+**Flag Captured:** `c1t0kg9pklac7x4c7sn7iqgfppkz4usq`

@@ -1,0 +1,38 @@
+# Level 07 — Sprawl (Logic Flaw, Canary Leak & ROP)
+
+## 1. Vulnerability & Binary Analysis
+The `sprawl` binary introduces a combination of vulnerabilities that must be chained together to achieve execution. 
+
+Analyzing the binary reveals the following mitigations:
+* **Canary found:** A randomized stack canary protects the Return Instruction Pointer.
+* **NX Enabled:** The stack is non-executable.
+* **No PIE & ASLR Disabled:** Memory segments and the `libc` library load at static addresses.
+
+The core vulnerabilities include:
+1. **Format String Vulnerability:** An unsafe print operation in the routing node logic allows us to read arbitrary data from the stack—specifically, the stack canary located at offset `%23$p`.
+2. **Logic Flaw / Integer Manipulation:** The program contains a flawed conditional check governing a buffer read. It requires three input variables:
+   - Variable 1 must equal `0xdeadbeef`.
+   - Variable 2 multiplied by Variable 3 must be less than `0x40`.
+   - However, the size of the subsequent buffer read is determined *only* by Variable 2. 
+
+By setting Variable 2 to a large number (e.g., `0200` / `512`) and Variable 3 to `0`, the multiplication yields `0` (which is `< 0x40`). This bypasses the size restriction while allowing a massive buffer overflow to occur.
+
+## 2. Exploitation Strategy (Canary Leak + ROP)
+Because the stack is non-executable (NX) and protected by a canary, we must use a multi-stage approach:
+
+1. **Leak the Canary:** Send the format specifier `%23$p` to the initial input prompt to leak the randomized 64-bit stack canary for the current session.
+2. **Bypass the Size Check:** Send the string `deadbeef 0200 0000` to satisfy the conditional check, tricking the program into authorizing a large payload read.
+3. **Execute the ROP Chain:** Construct an overflow payload starting with 72 bytes of padding. Inject the leaked canary to pass the stack-smashing protector, add the padding base address, and then overwrite the saved instruction pointer with our Return-Oriented Programming (ROP) chain. 
+
+The ROP chain routes execution through `libc` gadgets to perform a precise sequence of system calls:
+- `read(0, 0x4041b0, 18)`: Reads the target file path (`/home/flag07/.pass`) into memory.
+- `open(0x4041b0, O_RDONLY)`: Opens the file descriptor.
+- `read(3, 0x404200, 32)`: Reads the flag into a second memory buffer.
+- `write(1, 0x404200, 32)`: Dumps the flag from memory to standard output.
+
+*(Note: The actual ROP payload generation is handled externally via the exploit script).*
+
+## 3. Flag Retrieval
+Executing the payload successfully navigates the conditional checks, patches the canary to avoid a crash, and runs the ROP chain to extract the target password file.
+
+**Flag Captured:** `s3cgzrg5q78t6xx73ljvm3m2zfwk02ix`
