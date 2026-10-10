@@ -1,0 +1,80 @@
+# Level 08 — Format String Canary Leak, Global-Buffer Stack Pivot & ret2execve
+
+## 1. Vulnerability & Binary Analysis
+Two functions in `maelcum` are involved.
+
+**The format string bug**, in `relay_status()`:
+
+```c
+printf("[MAELCUM] Logging relay tag: ");
+printf(local_58);   // <-- user-controlled tag passed with no format specifier
+```
+
+`local_58` is read via `read()`/bounds-checked, so again there's no classic overflow — the only primitive is arbitrary read/write via the format string itself (`%p`, `%ln`, `%hn`).
+
+**The write primitive**, in `relay_data()`:
+
+```c
+read(0, local_38, 0x40);
+iVar1 = strncmp(local_38, "RELAY:", 6);
+if (iVar1 == 0) {
+    uVar2 = strtoul(acStack_32, (char **)0x0, 10);
+    if ((uint)uVar2 < 0x200) {
+        read(0, relay_buf, uVar2 & 0xffffffff);   // writes into a GLOBAL buffer, not the stack
+```
+
+This only works if the input is prefixed exactly `RELAY:<n>` where `n < 0x200` — the three-strncmp/strtoul check has to succeed before the second `read()` (the one that actually stores the ROP payload) is reached. Critically, `relay_buf` lives at a fixed **global** address (`0x404350`ish), not on the stack, which is what makes the pivot target here different from level04.
+
+The binary is protected by a **stack canary**, so before any flow hijack can work, the canary has to be leaked and reinserted correctly, or `__stack_chk_fail()` kills the process before `leave; ret` ever executes.
+
+## 2. Exploitation Strategy
+
+### Step 1 — Leak the canary and corrupt the saved `rbp` in one shot
+```python
+format = b'%17$paaa%243c%12$ln%16186X%13$hn' + p64(0x7fffffffe1a0) + p64(0x7fffffffe1a1)
+```
+
+- `%17$p` leaks the canary value (printed back as part of the response) from argument offset `17`.
+- `%243c%12$ln` writes a 4-byte value at argument offset `12` — part of corrupting the saved `rbp`'s upper bytes.
+- `%16186X%13$hn` writes the low 16 bits at offset `13` — the other half of the `rbp` corruption, following the same partial-overwrite pivot technique used in level04.
+- The two trailing addresses (`0x7fffffffe1a0` / `0x7fffffffe1a1`) are the target write addresses referenced by the `%ln`/`%hn` conversions above — these are consumed as pointer arguments at the corresponding offsets.
+
+Unlike level04, the target being overwritten is the `rbp` that gets restored **at the very end of the program's execution path** (the final `leave; ret` back out of `main`), not the current function's own frame — so the pivot doesn't fire until the whole call chain unwinds, which is why the corrupted value has to survive untouched through every intervening function call.
+
+The leaked canary is parsed back out of the recv'd output and reused verbatim later, since any mismatch at the real `__stack_chk_fail()` check would crash the process before the pivot ever triggers:
+
+```python
+p.recvuntil(b"[MAELCUM] Logging relay tag:")
+canary = int(p.recv(19).strip(), 16)
+```
+
+### Step 2 — Stage the ROP chain into the global buffer
+```python
+p.sendlineafter(b'Send it: ', b'RELAY:300\x00')
+```
+
+This has to be sent in **exactly** this `RELAY:<n>` form — skipping or malforming it means the `strncmp` check in `relay_data()` fails, the second `read()` (the one that fills `relay_buf`) never runs, and the actual payload below just gets discarded with no error. `300` sets how many bytes the next `read()` will accept, which must be large enough to hold the canary, the padding qword, and the full ROP chain.
+
+The payload sent right after is written into `relay_buf` at a fixed global address, **not the stack** — this is the buffer the corrupted `rbp` from Step 1 was pointed at, so that when the delayed `leave; ret` eventually fires, `rsp` lands here instead:
+
+```python
+payload = p64(canary)      # must match exactly, or __stack_chk_fail() kills it first
+payload += p64(base)       # padding qword, consumed by leave before the real chain
+# ...ROP chain follows
+```
+
+### Step 3 — ret2syscall chain: read, setreuid, execve
+Same pattern as level04 (`read` → set privileges → spawn a shell), but adapted for this binary's target uid, and swapping `system()` for a raw `execve()` syscall:
+
+1. **`read(0, 0x404350, 8)`** — reads `"/bin/sh\x00"` from stdin into a writable global address.
+2. **`setreuid(1025, 1025)`** — sets both real and effective uid to this level's setuid target, so `dash`/the eventual shell process doesn't drop privileges.
+3. **`execve("/bin/sh", NULL, NULL)`** — called as a raw syscall (`rax = 59`), rather than `system()`.
+
+`system()` was tried first but consistently broke here, specifically because of the stack pivot: `system()` internally calls `do_system()`, which needs correctly 16-byte aligned stack usage and expects to operate on a normal stack frame. Since the pivot redirects `rsp` into the global `relay_buf` rather than a real stack region, the alignment/frame assumptions `do_system()` relies on don't hold, and it crashes (the same class of `movaps`-alignment fault seen in level04, but unrecoverable here since there's no real stack to pad against). Calling `execve` directly as a syscall sidesteps this entirely — it has no internal alignment requirements or frame expectations like `do_system()` does, so it works cleanly from the pivoted buffer.
+
+One practical snag during development: building this with `pwntools`' `fmtstr_payload()` helper generated a much larger-than-expected output buffer, which risked interfering with the following `read()` call's framing — so the final exploit constructs the format string manually instead, to keep tight control over exactly how many bytes get written and in what order.
+
+## 3. Flag Retrieval
+The format string leaks the canary and corrupts the saved `rbp` destined for the final `leave; ret`. The `RELAY:300` handshake then stages the canary + ROP chain into the global `relay_buf`. When the program eventually unwinds back out of `main`, the pivot redirects `rsp` into `relay_buf`, and the chain reads `/bin/sh\x00` into memory, fixes `ruid`/`euid` to `1025`, and `execve`'s a shell that retains the target's privileges, confirmed via `id`.
+
+**Flag Captured:** `l3w1pdvtlapo1nmo8uttd1m0pen4iiuk`

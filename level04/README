@@ -1,0 +1,35 @@
+# Level 04 — Format String Stack Pivot & ret2system
+
+## 1. Vulnerability & Binary Analysis
+The vulnerability is in `display_entry()` within the `riviera` binary:
+
+```c
+printf("[RIVIERA] [%u] tag=", log_buf[idx].seq);
+printf(log_buf[idx].tag);   // <-- user-controlled tag passed with no format specifier
+```
+
+The `tag` field (user input, read via `fgets()` into a 32-byte buffer) is passed directly as the format string — a classic **format string vulnerability**. Unlike earlier levels, there's no buffer overflow: both `tag` and `message` are bounds-checked `fgets()` reads, so the only primitive available is arbitrary read/write via `%n`/`%hn`.
+
+The binary is setuid to `flag04` (uid `1021`), confirmed via `stat -c '%u' riviera`. A plain `execve("/bin/sh")` would lose privileges, since `dash` drops back to the real uid when `ruid != euid`.
+
+## 2. Exploitation Strategy (Format String Stack Pivot + ret2syscall)
+With no overflow, control flow is hijacked by corrupting the **saved `rbp`** instead of a return address. `leave` unconditionally does `mov rsp, rbp; pop rbp`, so overwriting the saved `rbp` lets the attacker choose the next `rsp` on return:
+
+```python
+p.sendline(b"%57472X%10$hnaaa")
+```
+
+- `%57472X` sets the running output count (the value that gets written).
+- `%10$hn` writes that value into the saved `rbp` slot's low 16 bits, at the offset found through probing.
+- On return, `leave; ret` pivots `rsp` into a second buffer holding the real ROP chain.
+
+The chain was simplified from the original open/read/write plan (reused from level03) to a shorter sequence, since `message`'s limited size made a long chain impractical:
+
+1. **`read(0, 0x404100, 8)`** — reads `"/bin/sh\x00"` from stdin into a writable `.bss` address.
+2. **`setreuid(1021, 1021)`** — sets both real and effective uid to the setuid target, so `dash` doesn't drop privileges (`setuid()` alone wasn't sufficient).
+3. **`system(0x404100)`** — calls `system("/bin/sh")`, preceded by an extra `ret` gadget to restore 16-byte stack alignment (required by `do_system()`'s internal `movaps` instructions).
+
+## 3. Flag Retrieval
+The pivoted chain sets `ruid`/`euid` to `1021` and calls `system("/bin/sh")`, dropping into a shell retaining `flag04` privileges, confirmed via `id`.
+
+**Flag Captured:** `x0w8xdgapz3tjopq2s11a27yro7krazm`
